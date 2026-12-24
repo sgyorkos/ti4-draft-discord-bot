@@ -29,6 +29,7 @@ A Discord bot for managing Twilight Imperium 4th Edition faction drafts.
 Phase 0 commands:
 - `!join` - Join the current draft
 - `!start` - Begin the drafting process (2 to 8 players)
+- `!start te` - Same, with Thunder's Edge tiles added to the map slices
 
 Phase 1 commands:
 - `!select <faction> <optional faction>` - Select two factions, one to put in the draft and one to optionally be added
@@ -45,7 +46,9 @@ The bot will automatically track turns and available factions, and will announce
 ## Map slices
 
 The bot deals one slice per player: 3 blue and 2 red system tiles from the Base
-Game and Prophecy of Kings, with no tile used twice. It picks the most even of
+Game and Prophecy of Kings, with no tile used twice. `!start te` adds the
+Thunder's Edge tiles to that pool; its space stations count toward a slice's
+value like planets. It picks the most even of
 many random deals, comparing each slice's optimal value (every planet counted at
 its higher number). A slice never holds two wormholes of the same kind.
 

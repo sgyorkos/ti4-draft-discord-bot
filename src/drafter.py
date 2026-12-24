@@ -100,6 +100,7 @@ class Draft:
     available_slices: list = field(default_factory=list)  # Slice numbers left
     draft_direction: int = 1
     current_voter: int = 0  # Index in draft_order for current voter
+    thunders_edge: bool = False  # Include Thunder's Edge tiles in slices
 
     async def initialize(self):
         """Deal the map slices and reset the other draft options."""
@@ -110,7 +111,7 @@ class Draft:
 
     def deal_slices(self):
         """Make one slice per player."""
-        self.slices = generate_slices(len(self.players))
+        self.slices = generate_slices(len(self.players), self.thunders_edge)
         self.available_slices = list(range(1, len(self.players) + 1))
 
     def slice_messages(self):
@@ -139,6 +140,7 @@ class Draft:
                 "available_slices": self.available_slices,
                 "draft_direction": self.draft_direction,
                 "current_voter": self.current_voter,
+                "thunders_edge": self.thunders_edge,
             }
             json.dump(data, f, indent=4)
 
@@ -167,6 +169,7 @@ class Draft:
                     available_slices=data.get("available_slices", []),
                     draft_direction=data.get("draft_direction", 1),
                     current_voter=data.get("current_voter", 0),
+                    thunders_edge=data.get("thunders_edge", False),
                 )
                 # Drafts saved before slices existed still need them
                 for choices in draft.player_choices.values():
@@ -232,8 +235,8 @@ async def join_draft(ctx):
 
 
 @bot.command(name="start")
-async def start_drafting(ctx):
-    """Start the actual drafting process."""
+async def start_drafting(ctx, expansion: str = ""):
+    """Start the actual drafting process. `!start te` adds Thunder's Edge tiles."""
     if ctx.channel.id not in active_drafts:
         await ctx.send(
             "No draft is currently in progress. Use !startdraft to start one!"
@@ -245,6 +248,11 @@ async def start_drafting(ctx):
         await ctx.send("Need at least 2 players to start drafting!")
         return
 
+    if expansion.lower() not in ("", "te"):
+        await ctx.send("Unknown option! Use !start, or !start te for Thunder's Edge tiles.")
+        return
+
+    draft.thunders_edge = expansion.lower() == "te"
     draft.phase = 1
     await draft.initialize()
 

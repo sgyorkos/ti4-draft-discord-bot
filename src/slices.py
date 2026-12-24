@@ -1,6 +1,7 @@
 """Map slices for the slice draft.
 
-Tile data is for the Base Game and Prophecy of Kings system tiles, taken from
+Tile data is for the Base Game, Prophecy of Kings and (optionally) Thunder's
+Edge system tiles, taken from
 https://twilight-imperium.fandom.com/wiki/Tiles_List
 """
 
@@ -79,7 +80,34 @@ RED_TILES = {
     80: Tile((), 'Supernova', None),
 }
 
-ALL_TILES = BLUE_TILES | RED_TILES
+# Thunder's Edge, only dealt when the draft asks for it
+TE_BLUE_TILES = {
+    97: Tile((('Faunus', 1, 3),)),
+    98: Tile((('Garbozia', 2, 1),)),
+    99: Tile((('Emelpar', 0, 2),)),
+    100: Tile((('Tempesta', 1, 1),)),
+    101: Tile((('Olergodt', 2, 1),)),
+    102: Tile((('Andeara', 1, 1),), None, 'Alpha'),
+    103: Tile((('Vira-Pics III', 2, 3),)),
+    104: Tile((('Lesab', 2, 1),)),
+    105: Tile((('New Terra', 1, 1), ('Tinnes', 2, 1))),
+    106: Tile((('Cresius', 0, 1), ('Lazul Rex', 2, 2))),
+    107: Tile((('Tiamat', 2, 1), ('Hercalor', 1, 0))),
+    108: Tile((('Kostboth', 0, 1), ('Capha', 3, 0))),
+    109: Tile((('Bellatrix', 1, 2), ('Tsion Station (space station)', 1, 1))),
+    110: Tile((('Horizon', 1, 2), ('Elnath', 2, 0), ('Luthien VI', 3, 1))),
+    111: Tile((('Tarana', 1, 2), ('Oluz Station (space station)', 1, 1))),
+}
+
+TE_RED_TILES = {
+    113: Tile((), 'Gravity Rift', 'Beta'),
+    114: Tile((), 'Entropic Scar', None),
+    115: Tile((('Industrex', 2, 0),), 'Asteroid Field', None),
+    116: Tile((('Lemox', 0, 3),), 'Entropic Scar', None),
+    117: Tile((('The Watchtower (space station)', 1, 1),), 'Gravity Rift and Asteroid Field', None),
+}
+
+ALL_TILES = BLUE_TILES | RED_TILES | TE_BLUE_TILES | TE_RED_TILES
 MAX_SLICES = min(len(BLUE_TILES) // BLUE_PER_SLICE, len(RED_TILES) // RED_PER_SLICE)
 
 
@@ -97,7 +125,7 @@ def has_duplicate_wormhole(slice_tiles):
     return len(wormholes) != len(set(wormholes))
 
 
-def generate_slices(count, attempts=2000):
+def generate_slices(count, thunders_edge=False, attempts=2000):
     """Deal `count` slices with no shared tiles, as evenly valued as possible.
 
     Makes many random deals and keeps the one with the smallest gap between the
@@ -106,10 +134,13 @@ def generate_slices(count, attempts=2000):
     if not 1 <= count <= MAX_SLICES:
         raise ValueError(f"Can only make 1 to {MAX_SLICES} slices")
 
+    blue_pool = list(BLUE_TILES | TE_BLUE_TILES if thunders_edge else BLUE_TILES)
+    red_pool = list(RED_TILES | TE_RED_TILES if thunders_edge else RED_TILES)
+
     best, best_gap = None, None
     for _ in range(attempts):
-        blue = random.sample(list(BLUE_TILES), count * BLUE_PER_SLICE)
-        red = random.sample(list(RED_TILES), count * RED_PER_SLICE)
+        blue = random.sample(blue_pool, count * BLUE_PER_SLICE)
+        red = random.sample(red_pool, count * RED_PER_SLICE)
         slices = [
             blue[i * BLUE_PER_SLICE : (i + 1) * BLUE_PER_SLICE]
             + red[i * RED_PER_SLICE : (i + 1) * RED_PER_SLICE]

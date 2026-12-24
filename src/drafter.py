@@ -116,6 +116,7 @@ async def join_draft(ctx):
 async def start_drafting(ctx):
     """Start the actual drafting process."""
     draft = get_draft(ctx)
+    draft.require_player(ctx.author.id)
     draft.start()
     draft.save(DATA_DIR)
 
@@ -144,6 +145,8 @@ async def select_factions(ctx, faction_index: int, optional_faction_index: int):
     )
     if draft.phase == 2:
         await announce_voting(ctx, draft)
+    elif draft.phase == 3:
+        await announce_picking(ctx, draft, "Nothing is left to vote on.")
 
 
 async def announce_voting(ctx, draft: Draft):
@@ -173,7 +176,7 @@ async def vote_faction(ctx, faction_index: int):
             "selectable!"
         )
     if draft.phase == 3:
-        await announce_picking(ctx, draft)
+        await announce_picking(ctx, draft, "Voting phase complete!")
         return
     lines = ["The vote count is now:"]
     lines.extend(
@@ -184,9 +187,9 @@ async def vote_faction(ctx, faction_index: int):
     await ctx.send("\n".join(lines))
 
 
-async def announce_picking(ctx, draft: Draft):
+async def announce_picking(ctx, draft: Draft, reason: str):
     lines = [
-        "Voting phase complete! Moving to Phase 3: Snake Draft for Factions, "
+        f"{reason} Moving to Phase 3: Snake Draft for Factions, "
         "Locations, and Strategy Order."
     ]
     lines.extend(await order_lines("Draft order", draft))
@@ -280,8 +283,7 @@ async def list_factions(ctx):
 async def regenerate_map(ctx):
     """Regenerate the map URL."""
     draft = get_draft(ctx)
-    if ctx.author.id not in draft.players:
-        raise DraftError("You're not part of this draft!")
+    draft.require_player(ctx.author.id)
     if draft.phase != 1:
         raise DraftError("You can only regenerate the map URL in Phase 1!")
     draft.generate_map()

@@ -1,5 +1,6 @@
 """Draft rules and state. Nothing in here talks to Discord."""
 
+import itertools
 import json
 import os
 import random
@@ -40,6 +41,8 @@ TI4_FACTIONS = [
 
 FACTION_INDEX = {i + 1: name for i, name in enumerate(TI4_FACTIONS)}
 
+MAX_PLAYERS = 8
+HAND_SIZE = 4
 SELECTION_TYPES = ("faction", "location", "strategy")
 SAVE_VERSION = 1
 # Fields keyed by int, which JSON turns into strings
@@ -78,14 +81,19 @@ class Draft:
     # -- lobby -----------------------------------------------------------
 
     def join(self, player_id: int):
-        if player_id in self.players:
-            raise DraftError("You've already joined this draft!")
         if self.phase != 0:
             raise DraftError("The draft has already started! You can't join now.")
+        if player_id in self.players:
+            raise DraftError("You've already joined this draft!")
+        if len(self.players) >= MAX_PLAYERS:
+            raise DraftError(f"This draft is full ({MAX_PLAYERS} players).")
         self.players.append(player_id)
         self.player_choices[player_id] = dict.fromkeys(SELECTION_TYPES)
 
-    def start(self):
+    def start(self, pool=None):
+        """Deal hands from `pool`, a collection of faction indices."""
+        if self.phase != 0:
+            raise DraftError("The draft has already started!")
         if len(self.players) < 2:
             raise DraftError("Need at least 2 players to start drafting!")
         self.phase = 1
@@ -93,7 +101,7 @@ class Draft:
         self.available_locations = list(range(1, count + 1))
         self.available_strategies = list(range(1, count + 1))
         self.generate_map()
-        self._deal()
+        self._deal(FACTION_INDEX if pool is None else pool)
 
     def generate_map(self):
         seed = random.randint(1, 9999)
@@ -102,25 +110,29 @@ class Draft:
             f"{seed}FFF"
         )
 
-    def _deal(self):
-        """Give each player 4 random factions."""
-        all_indices = list(FACTION_INDEX)
-        random.shuffle(all_indices)
-        assigned = set()
-        for player_id in self.players:
-            available = [idx for idx in all_indices if idx not in assigned]
-            if len(available) < 4:
-                available += random.sample(list(assigned), 4 - len(available))
-            hand = random.sample(available, 4)
-            self.player_factions[player_id] = hand
-            assigned.update(hand)
+    def _deal(self, pool):
+        """Give each player 4 factions, at least one of which is theirs alone."""
+        pool = list(pool)
+        random.shuffle(pool)
+        count = len(self.players)
+        if count * HAND_SIZE <= len(pool):
+            hands = [
+                list(hand) for hand in itertools.batched(pool, HAND_SIZE, strict=False)
+            ]
+        else:
+            # One exclusive faction each, then go around the rest repeatedly
+            shared = itertools.cycle(pool[count:])
+            hands = [
+                [own, *itertools.islice(shared, HAND_SIZE - 1)] for own in pool[:count]
+            ]
+        self.player_factions = dict(zip(self.players, hands, strict=False))
 
     # -- phase 1: selection ----------------------------------------------
 
     def select(self, player_id: int, faction: int, optional: int):
         if self.phase != 1:
             raise DraftError("This command is only available in Phase 1!")
-        self._require_player(player_id)
+        self.require_player(player_id)
         if player_id in self.selected_factions:
             raise DraftError("You've already made your selection!")
         hand = self.player_factions[player_id]
@@ -128,16 +140,21 @@ class Draft:
             raise DraftError("Both factions must be from your assigned factions!")
         if faction == optional:
             raise DraftError("You must select two different factions!")
+        if any(faction == taken for taken, _ in self.selected_factions.values()):
+            raise DraftError(
+                "That faction is already selectable. Choose a different one."
+            )
 
         self.selected_factions[player_id] = [faction, optional]
         self.final_factions.add(faction)
         self.optional_factions.add(optional)
 
         if len(self.selected_factions) == len(self.players):
+            # Anything someone made selectable no longer needs votes
+            self.optional_factions -= self.final_factions
             self.draft_order = self.players.copy()
             random.shuffle(self.draft_order)
-            self.current_voter = 0
-            self.phase = 2
+            self.phase = 2 if self.optional_factions else 3
 
     # -- phase 2: voting --------------------------------------------------
 
@@ -145,7 +162,7 @@ class Draft:
         """Record a vote. Returns True if it voted the faction in."""
         if self.phase != 2:
             raise DraftError("This command is only available in Phase 2!")
-        self._require_player(player_id)
+        self.require_player(player_id)
         if player_id != self.draft_order[self.current_voter]:
             raise DraftError(
                 "It's not your turn to vote! It's "
@@ -153,8 +170,6 @@ class Draft:
             )
         if faction not in self.optional_factions:
             raise DraftError("This faction is not in the optional pool!")
-        if faction in self.final_factions:
-            raise DraftError("This faction has already been voted in!")
 
         self.votes.setdefault(faction, set()).add(player_id)
         voted_in = len(self.votes[faction]) >= 2
@@ -177,7 +192,7 @@ class Draft:
         """Make one snake-draft pick. Returns the numeric value picked."""
         if self.phase != 3:
             raise DraftError("This command is only available in Phase 3!")
-        self._require_player(player_id)
+        self.require_player(player_id)
         if player_id != self.draft_order[self.current_picker]:
             raise DraftError("It's not your turn to pick!")
         selection_type = selection_type.lower()
@@ -197,6 +212,8 @@ class Draft:
                 raise DraftError(
                     "Invalid faction! Choose from the available factions (by index)."
                 )
+            if any(number == c["faction"] for c in self.player_choices.values()):
+                raise DraftError("That faction has already been taken!")
         else:
             pool = (
                 self.available_locations
@@ -230,7 +247,7 @@ class Draft:
             for value in choices.values()
         )
 
-    def _require_player(self, player_id: int):
+    def require_player(self, player_id: int):
         if player_id not in self.players:
             raise DraftError("You're not part of this draft!")
 

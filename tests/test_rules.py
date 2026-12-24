@@ -34,3 +34,73 @@ def test_pick_rejects_wrong_turn():
     waiting = draft.draft_order[1]
     with pytest.raises(DraftError, match="not your turn"):
         draft.pick(waiting, "location", "1")
+
+
+def test_cannot_pick_a_taken_faction():
+    draft = picking()
+    faction = min(draft.final_factions)
+    draft.pick(current_picker(draft), "faction", str(faction))
+    with pytest.raises(DraftError, match="already been taken"):
+        draft.pick(current_picker(draft), "faction", str(faction))
+
+
+def test_selected_faction_leaves_optional_pool():
+    """One player's optional faction is another's selection: it used to softlock."""
+    draft = lobby(2)
+    draft.start()
+    draft.player_factions = {1: [1, 2, 3, 4], 2: [1, 5, 6, 7]}
+    draft.select(1, 2, 1)
+    draft.select(2, 1, 5)
+    assert draft.optional_factions == {5}
+
+
+def test_skips_voting_when_nothing_is_optional():
+    draft = lobby(2)
+    draft.start()
+    draft.player_factions = {1: [1, 2, 3, 4], 2: [1, 2, 6, 7]}
+    draft.select(1, 1, 2)
+    draft.select(2, 2, 1)
+    assert draft.phase == 3
+
+
+def test_cannot_select_another_players_faction():
+    draft = lobby(2)
+    draft.start()
+    draft.player_factions = {1: [1, 2, 3, 4], 2: [1, 5, 6, 7]}
+    draft.select(1, 1, 2)
+    with pytest.raises(DraftError, match="already selectable"):
+        draft.select(2, 1, 5)
+
+
+def test_cannot_restart():
+    draft = selecting()
+    with pytest.raises(DraftError, match="already started"):
+        draft.start()
+
+
+def test_late_join_says_draft_started():
+    draft = selecting()
+    with pytest.raises(DraftError, match="already started"):
+        draft.join(1)
+
+
+def test_player_cap():
+    draft = lobby(8)
+    with pytest.raises(DraftError, match="full"):
+        draft.join(9)
+
+
+@pytest.mark.parametrize("count", range(2, 9))
+@pytest.mark.parametrize("pool_size", [17, 25])
+def test_every_player_gets_an_exclusive_faction(count, pool_size):
+    """Without one, a player could be left with nothing they can select."""
+    for _ in range(50):
+        draft = lobby(count)
+        draft.start(pool=range(1, pool_size + 1))
+        hands = list(draft.player_factions.values())
+        for position, hand in enumerate(hands):
+            others = {f for i, h in enumerate(hands) if i != position for f in h}
+            assert len(set(hand)) == 4
+            assert set(hand) - others
+        if count * 4 <= pool_size:
+            assert len({f for hand in hands for f in hand}) == count * 4

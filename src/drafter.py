@@ -1,4 +1,3 @@
-import aiohttp
 import json
 import os
 import random
@@ -7,6 +6,8 @@ from dataclasses import dataclass, field
 import discord
 from discord.ext import commands
 from dotenv import load_dotenv
+
+from slices import MAX_SLICES, describe_slice, generate_slices
 
 # Load environment variables
 load_dotenv()
@@ -52,8 +53,15 @@ TI4_FACTIONS = [
 FACTION_INDEX = {i + 1: name for i, name in enumerate(TI4_FACTIONS)}
 FACTION_NAME_TO_INDEX = {name: i + 1 for i, name in enumerate(TI4_FACTIONS)}
 
+# A full game of TI4 seats at most 8
+MAX_PLAYERS = min(8, MAX_SLICES)
+
 # Draft state
 active_drafts = {}
+
+
+def int_keys(mapping):
+    return {int(k): v for k, v in mapping.items()}
 
 
 @dataclass
@@ -81,28 +89,33 @@ class Draft:
     draft_round: int = 1  # Current round of snake draft
     player_choices: dict = field(
         default_factory=dict
-    )  # player_id -> {"faction": None, "location": None, "strategy": None}
+    )  # player_id -> {"faction": ..., "slice": ..., "location": ..., "strategy": ...}
     available_locations: list = field(
         default_factory=list
     )  # List of available locations for the draft
     available_strategies: list = field(
         default_factory=list
     )  # List of available strategy orders for the draft
-    map_url: str = ""  # URL for the generated map
+    slices: list = field(default_factory=list)  # Tile numbers for each slice
+    available_slices: list = field(default_factory=list)  # Slice numbers left
     draft_direction: int = 1
+    current_voter: int = 0  # Index in draft_order for current voter
 
     async def initialize(self):
-        """Generate a map using the TI4 map generator."""
-        async with aiohttp.ClientSession() as session:
-            # Generate a random seed for the map
-            player_count = len(self.players)
-            seed = random.randint(1, 9999)
-            self.map_url = (
-                f"https://keeganw.github.io/ti4/?settings=TFFFF{player_count}000"
-                f"{seed}FFF"
-            )
-            self.available_locations = list(range(1, player_count + 1))
-            self.available_strategies = list(range(1, player_count + 1))
+        """Deal the map slices and reset the other draft options."""
+        player_count = len(self.players)
+        self.deal_slices()
+        self.available_locations = list(range(1, player_count + 1))
+        self.available_strategies = list(range(1, player_count + 1))
+
+    def deal_slices(self):
+        """Make one slice per player."""
+        self.slices = generate_slices(len(self.players))
+        self.available_slices = list(range(1, len(self.players) + 1))
+
+    def slice_messages(self):
+        """One message per unpicked slice, to stay under Discord's length limit."""
+        return [describe_slice(i, self.slices[i - 1]) for i in self.available_slices]
 
     async def save(self):
         """Save the draft state to a file."""
@@ -122,7 +135,10 @@ class Draft:
                 "player_choices": self.player_choices,
                 "available_locations": self.available_locations,
                 "available_strategies": self.available_strategies,
-                "map_url": self.map_url,
+                "slices": self.slices,
+                "available_slices": self.available_slices,
+                "draft_direction": self.draft_direction,
+                "current_voter": self.current_voter,
             }
             json.dump(data, f, indent=4)
 
@@ -136,19 +152,27 @@ class Draft:
                     channel_id=data["channel_id"],
                     players=data["players"],
                     phase=data["phase"],
-                    player_factions=data["player_factions"],
-                    selected_factions=data["selected_factions"],
+                    player_factions=int_keys(data["player_factions"]),
+                    selected_factions=int_keys(data["selected_factions"]),
                     optional_factions=set(data["optional_factions"]),
-                    votes={k: set(v) for k, v in data["votes"].items()},
+                    votes={int(k): set(v) for k, v in data["votes"].items()},
                     final_factions=set(data["final_factions"]),
                     draft_order=data["draft_order"],
                     current_picker=data["current_picker"],
                     draft_round=data["draft_round"],
-                    player_choices=data["player_choices"],
+                    player_choices=int_keys(data["player_choices"]),
                     available_locations=data["available_locations"],
                     available_strategies=data["available_strategies"],
-                    map_url=data["map_url"],
+                    slices=data.get("slices", []),
+                    available_slices=data.get("available_slices", []),
+                    draft_direction=data.get("draft_direction", 1),
+                    current_voter=data.get("current_voter", 0),
                 )
+                # Drafts saved before slices existed still need them
+                for choices in draft.player_choices.values():
+                    choices.setdefault("slice", None)
+                if draft.phase > 0 and not draft.slices:
+                    draft.deal_slices()
                 return draft
         except FileNotFoundError:
             return None
@@ -189,9 +213,14 @@ async def join_draft(ctx):
         await ctx.send("The draft has already started! You can't join now.")
         return
 
+    if len(draft.players) >= MAX_PLAYERS:
+        await ctx.send(f"This draft is full ({MAX_PLAYERS} players).")
+        return
+
     draft.players.append(ctx.author.id)
     draft.player_choices[ctx.author.id] = {
         "faction": None,
+        "slice": None,
         "location": None,
         "strategy": None,
     }
@@ -243,10 +272,14 @@ async def start_drafting(ctx):
         factions = [f"{idx}: {FACTION_INDEX[idx]}" for idx in indices]
         await ctx.send(f"{player.mention}, your factions are:\n" + "\n".join(factions))
 
+    await ctx.send("Map slices for this draft:")
+    for message in draft.slice_messages():
+        await ctx.send(message)
+
     await ctx.send(
         "Phase 1: Each player must select one faction to be selectable and one optional"
         " faction. Use !select <faction_index> <optional_faction_index>. Use "
-        "!regenerate-map to regenerate the map."
+        "!regenerate-slices to deal new slices."
     )
 
 
@@ -280,6 +313,10 @@ async def select_factions(ctx, faction_index: int, optional_faction_index: int):
 
     if faction_index == optional_faction_index:
         await ctx.send("You must select two different factions!")
+        return
+
+    if faction_index in draft.final_factions:
+        await ctx.send("Another player already made that faction selectable!")
         return
 
     draft.selected_factions[ctx.author.id] = [faction_index, optional_faction_index]
@@ -375,12 +412,12 @@ async def vote_faction(ctx, faction_index: int):
             " and is now selectable!"
         )
 
-    await draft.save()  # Save after voting
-
     # Move to next voter
     draft.current_voter += 1
     if draft.current_voter >= len(draft.draft_order):
         draft.current_voter = 0
+
+    await draft.save()  # Save after voting
 
     # If all players have voted in this round (one vote per player per round)
     all_voted = all(
@@ -401,9 +438,10 @@ async def vote_faction(ctx, faction_index: int):
             await ctx.send(f"{i+1}. {player.name}")
         first_player = await bot.fetch_user(draft.draft_order[0])
         await ctx.send(
-            "Use !pick <faction/location/strategy> <value> to make your selection."
+            "Use !pick <faction/slice/location/strategy> <value> to make your selection."
         )
-        await ctx.send(f"Map URL: {draft.map_url}")
+        for message in draft.slice_messages():
+            await ctx.send(message)
         available_factions = [
             f"{idx}: {FACTION_INDEX[idx]}" for idx in sorted(draft.final_factions)
         ]
@@ -448,7 +486,7 @@ async def vote_faction(ctx, faction_index: int):
 
 @bot.command(name="pick")
 async def pick_selection(ctx, selection_type: str, value: str):
-    """Pick a faction, location, or strategy order."""
+    """Pick a faction, slice, location, or strategy order."""
     if ctx.channel.id not in active_drafts:
         await ctx.send("No draft is currently in progress!")
         return
@@ -467,9 +505,9 @@ async def pick_selection(ctx, selection_type: str, value: str):
         return
 
     selection_type = selection_type.lower()
-    if selection_type not in ["faction", "location", "strategy"]:
+    if selection_type not in ["faction", "slice", "location", "strategy"]:
         await ctx.send(
-            "Invalid selection type! Choose from: faction, location, strategy"
+            "Invalid selection type! Choose from: faction, slice, location, strategy"
         )
         return
 
@@ -490,7 +528,21 @@ async def pick_selection(ctx, selection_type: str, value: str):
                 "Invalid faction! Choose from the available factions (by index)."
             )
             return
+        if any(c["faction"] == faction_index for c in draft.player_choices.values()):
+            await ctx.send("Another player already picked that faction!")
+            return
         draft.player_choices[ctx.author.id]["faction"] = faction_index
+    elif selection_type == "slice":
+        try:
+            slice_number = int(value)
+        except ValueError:
+            await ctx.send("Slice must be a number!")
+            return
+        if slice_number not in draft.available_slices:
+            await ctx.send("Invalid slice! Choose from available slices.")
+            return
+        draft.player_choices[ctx.author.id]["slice"] = slice_number
+        draft.available_slices.remove(slice_number)
     elif selection_type == "location":
         try:
             location = int(value)
@@ -516,8 +568,6 @@ async def pick_selection(ctx, selection_type: str, value: str):
             await ctx.send("Strategy must be a number!")
             return
 
-    await draft.save()  # Save after each pick
-
     if selection_type == "faction":
         await ctx.send(
             f"{ctx.author.mention} has selected {faction_index}: "
@@ -539,6 +589,8 @@ async def pick_selection(ctx, selection_type: str, value: str):
         else:
             draft.current_picker = len(draft.draft_order) - 1
 
+    await draft.save()  # Save after each pick
+
     # Check if draft is complete
     all_choices_made = all(
         all(choice is not None for choice in choices.values())
@@ -557,9 +609,9 @@ async def pick_selection(ctx, selection_type: str, value: str):
                 )
             else:
                 await ctx.send(f"Faction: None")
+            await ctx.send(describe_slice(choices["slice"], draft.slices[choices["slice"] - 1]))
             await ctx.send(f"Location: {choices['location']}")
             await ctx.send(f"Strategy Order: {choices['strategy']}")
-        await ctx.send(f"Map URL: {draft.map_url}")
         del active_drafts[ctx.channel.id]
     else:
         next_player_id = draft.draft_order[draft.current_picker]
@@ -581,6 +633,10 @@ async def pick_selection(ctx, selection_type: str, value: str):
             messages.append(
                 "Available factions: "
                 + (", ".join(available_factions) if available_factions else "None")
+            )
+        if choices["slice"] is None:
+            messages.append(
+                "Available slices: " + ", ".join(map(str, draft.available_slices))
             )
         if choices["location"] is None:
             messages.append(
@@ -605,7 +661,7 @@ async def pick_selection(ctx, selection_type: str, value: str):
             await ctx.send("\n".join(messages))
         await ctx.send(f"It's {next_player.mention}'s turn to pick!")
         await ctx.send(
-            "Use !pick <faction/location/strategy> <value> to make your selection."
+            "Use !pick <faction/slice/location/strategy> <value> to make your selection."
         )
 
 
@@ -623,13 +679,12 @@ async def load_draft(ctx):
 
     active_drafts[ctx.channel.id] = draft
     await ctx.send("Draft state loaded successfully!")
-    await ctx.send(f"Map URL: {draft.map_url}")
     await ctx.send(f"Current phase: {draft.phase}")
 
 
 @bot.command(name="list")
 async def list_factions(ctx):
-    """List available factions, locations, and strategies."""
+    """List available factions, slices, locations, and strategies."""
     if ctx.channel.id not in active_drafts:
         await ctx.send("No draft is currently in progress!")
         return
@@ -642,6 +697,8 @@ async def list_factions(ctx):
                 f"Your factions: "
                 + ", ".join(f"{idx}: {FACTION_INDEX[idx]}" for idx in indices)
             )
+            for message in draft.slice_messages():
+                await ctx.send(message)
         else:
             await ctx.send("You haven't been assigned factions yet!")
     elif draft.phase == 2:
@@ -674,14 +731,15 @@ async def list_factions(ctx):
             f"Available strategy orders: "
             f"{', '.join(map(str, draft.available_strategies))}"
         )
-        await ctx.send(f"Map URL: {draft.map_url}")
+        for message in draft.slice_messages():
+            await ctx.send(message)
     else:
         await ctx.send("The draft is not in progress!")
 
 
-@bot.command(name="regenerate-map")
-async def regenerate_map(ctx):
-    """Regenerate the map URL."""
+@bot.command(name="regenerate-slices")
+async def regenerate_slices(ctx):
+    """Deal a new set of map slices."""
     if ctx.channel.id not in active_drafts:
         await ctx.send("No draft is currently in progress!")
         return
@@ -689,12 +747,15 @@ async def regenerate_map(ctx):
         await ctx.send("You're not part of this draft!")
         return
     if active_drafts[ctx.channel.id].phase != 1:
-        await ctx.send("You can only regenerate the map URL in Phase 1!")
+        await ctx.send("You can only regenerate the slices in Phase 1!")
         return
 
     draft = active_drafts[ctx.channel.id]
-    await draft.initialize()
-    await ctx.send(f"Map URL regenerated: {draft.map_url}")
+    draft.deal_slices()
+    await draft.save()
+    await ctx.send("New map slices:")
+    for message in draft.slice_messages():
+        await ctx.send(message)
 
 
 def main():

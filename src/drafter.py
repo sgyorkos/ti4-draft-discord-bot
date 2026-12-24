@@ -384,6 +384,7 @@ async def load_draft(ctx):
     if not draft:
         raise DraftError("No saved draft found for this channel!")
 
+    draft.save(DATA_DIR)  # keeps any slices dealt for an older save
     active_drafts[ctx.channel.id] = draft
     await ctx.send(f"Draft state loaded successfully!\nCurrent phase: {draft.phase}")
 

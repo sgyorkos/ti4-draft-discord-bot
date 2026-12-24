@@ -1,3 +1,7 @@
 .venv/
 .env
 draft_*
+data/
+__pycache__/
+.pytest_cache/
+.ruff_cache/

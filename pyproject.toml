@@ -5,6 +5,23 @@ description = "A Discord bot for drafting Twilight Imperium 4th Edition"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
-    "discord.py>=2.3.2",
-    "python-dotenv>=1.0.0"
+    "discord.py>=2.7.1",
+    "python-dotenv>=1.0.0",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.8",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 88
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]

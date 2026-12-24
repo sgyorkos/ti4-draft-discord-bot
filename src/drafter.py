@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 import discord
 from discord.ext import commands
@@ -8,6 +9,10 @@ from draft import Draft, DraftError, faction_label
 
 # Load environment variables
 load_dotenv()
+
+DATA_DIR = Path(
+    os.getenv("DRAFT_DATA_DIR") or Path(__file__).resolve().parent.parent / "data"
+)
 
 # Bot configuration
 intents = discord.Intents.default()
@@ -87,7 +92,11 @@ async def start_draft(ctx):
     """Start a new TI4 faction draft."""
     if ctx.channel.id in active_drafts:
         raise DraftError("A draft is already in progress in this channel!")
-    active_drafts[ctx.channel.id] = Draft(channel_id=ctx.channel.id)
+    if Draft.exists(ctx.channel.id, DATA_DIR):
+        raise DraftError("This channel has a saved draft. Use !load to resume it.")
+    draft = Draft(channel_id=ctx.channel.id)
+    draft.save(DATA_DIR)
+    active_drafts[ctx.channel.id] = draft
     await ctx.send("TI4 Faction Draft started! Use !join to join the draft.")
 
 
@@ -96,7 +105,7 @@ async def join_draft(ctx):
     """Join the current draft."""
     draft = get_draft(ctx)
     draft.join(ctx.author.id)
-    draft.save()
+    draft.save(DATA_DIR)
     await ctx.send(
         f"{ctx.author.mention} has joined the draft! ({len(draft.players)} players). "
         "To start the draft, run the command !start"
@@ -108,7 +117,7 @@ async def start_drafting(ctx):
     """Start the actual drafting process."""
     draft = get_draft(ctx)
     draft.start()
-    draft.save()
+    draft.save(DATA_DIR)
 
     lines = []
     for player_id in draft.players:
@@ -127,7 +136,7 @@ async def select_factions(ctx, faction_index: int, optional_faction_index: int):
     """Select a faction and an optional faction by index."""
     draft = get_draft(ctx)
     draft.select(ctx.author.id, faction_index, optional_faction_index)
-    draft.save()
+    draft.save(DATA_DIR)
 
     await ctx.send(
         f"{ctx.author.mention} has selected {faction_label(faction_index)} as "
@@ -156,7 +165,7 @@ async def vote_faction(ctx, faction_index: int):
     """Vote for an optional faction by index, in draft order."""
     draft = get_draft(ctx)
     voted_in = draft.cast_vote(ctx.author.id, faction_index)
-    draft.save()
+    draft.save(DATA_DIR)
 
     if voted_in:
         await ctx.send(
@@ -193,7 +202,11 @@ async def pick_selection(ctx, selection_type: str, value: str):
     """Pick a faction, location, or strategy order."""
     draft = get_draft(ctx)
     number = draft.pick(ctx.author.id, selection_type, value)
-    draft.save()
+    if draft.is_complete:
+        draft.delete(DATA_DIR)
+        del active_drafts[ctx.channel.id]
+    else:
+        draft.save(DATA_DIR)
 
     selection_type = selection_type.lower()
     picked = faction_label(number) if selection_type == "faction" else number
@@ -202,7 +215,6 @@ async def pick_selection(ctx, selection_type: str, value: str):
     )
 
     if draft.is_complete:
-        del active_drafts[ctx.channel.id]
         await announce_results(ctx, draft)
         return
 
@@ -229,7 +241,7 @@ async def load_draft(ctx):
     """Load a draft state from a file."""
     if ctx.channel.id in active_drafts:
         raise DraftError("A draft is already in progress in this channel!")
-    draft = Draft.load(ctx.channel.id)
+    draft = Draft.load(ctx.channel.id, DATA_DIR)
     if not draft:
         raise DraftError("No saved draft found for this channel!")
 
@@ -273,6 +285,7 @@ async def regenerate_map(ctx):
     if draft.phase != 1:
         raise DraftError("You can only regenerate the map URL in Phase 1!")
     draft.generate_map()
+    draft.save(DATA_DIR)
     await ctx.send(f"Map URL regenerated: {draft.map_url}")
 
 

@@ -1,8 +1,10 @@
 """Draft rules and state. Nothing in here talks to Discord."""
 
 import json
+import os
 import random
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
 # TI4 Factions
 TI4_FACTIONS = [
@@ -39,6 +41,9 @@ TI4_FACTIONS = [
 FACTION_INDEX = {i + 1: name for i, name in enumerate(TI4_FACTIONS)}
 
 SELECTION_TYPES = ("faction", "location", "strategy")
+SAVE_VERSION = 1
+# Fields keyed by int, which JSON turns into strings
+INT_KEYED = ("player_factions", "selected_factions", "player_choices", "votes")
 
 
 class DraftError(Exception):
@@ -61,6 +66,7 @@ class Draft:
     votes: dict = field(default_factory=dict)  # faction -> set of player_ids
     final_factions: set = field(default_factory=set)
     draft_order: list = field(default_factory=list)
+    current_voter: int = 0
     current_picker: int = 0
     draft_round: int = 1
     player_choices: dict = field(default_factory=dict)  # id -> {type: value}
@@ -230,35 +236,42 @@ class Draft:
 
     # -- persistence ------------------------------------------------------
 
-    def save(self):
-        with open(f"draft_{self.channel_id}.json", "w") as f:
-            data = {
-                "channel_id": self.channel_id,
-                "players": self.players,
-                "phase": self.phase,
-                "player_factions": self.player_factions,
-                "selected_factions": self.selected_factions,
-                "optional_factions": list(self.optional_factions),
-                "votes": {k: list(v) for k, v in self.votes.items()},
-                "final_factions": list(self.final_factions),
-                "draft_order": self.draft_order,
-                "current_picker": self.current_picker,
-                "draft_round": self.draft_round,
-                "player_choices": self.player_choices,
-                "available_locations": self.available_locations,
-                "available_strategies": self.available_strategies,
-                "map_url": self.map_url,
-            }
-            json.dump(data, f, indent=4)
+    @staticmethod
+    def save_path(channel_id: int, data_dir) -> Path:
+        return Path(data_dir) / f"draft_{channel_id}.json"
 
     @classmethod
-    def load(cls, channel_id: int):
+    def exists(cls, channel_id: int, data_dir) -> bool:
+        return cls.save_path(channel_id, data_dir).exists()
+
+    def save(self, data_dir):
+        path = self.save_path(self.channel_id, data_dir)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = {"version": SAVE_VERSION, **asdict(self)}
+        # Write then rename, so a crash can't leave a half-written save
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(data, indent=4, default=sorted))
+        os.replace(temporary, path)
+
+    @classmethod
+    def load(cls, channel_id: int, data_dir):
+        """Return the saved draft, or None if there isn't one."""
         try:
-            with open(f"draft_{channel_id}.json") as f:
-                data = json.load(f)
+            data = json.loads(cls.save_path(channel_id, data_dir).read_text())
+            if data.pop("version") != SAVE_VERSION:
+                raise ValueError("unknown save version")
+            for name in INT_KEYED:
+                data[name] = {int(key): value for key, value in data[name].items()}
+            data["votes"] = {key: set(value) for key, value in data["votes"].items()}
+            data["optional_factions"] = set(data["optional_factions"])
+            data["final_factions"] = set(data["final_factions"])
+            return cls(**data)
         except FileNotFoundError:
             return None
-        data["optional_factions"] = set(data["optional_factions"])
-        data["final_factions"] = set(data["final_factions"])
-        data["votes"] = {k: set(v) for k, v in data["votes"].items()}
-        return cls(**data)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            raise DraftError(
+                "The saved draft for this channel is unreadable."
+            ) from None
+
+    def delete(self, data_dir):
+        self.save_path(self.channel_id, data_dir).unlink(missing_ok=True)

@@ -1,0 +1,264 @@
+"""Draft rules and state. Nothing in here talks to Discord."""
+
+import json
+import random
+from dataclasses import dataclass, field
+
+# TI4 Factions
+TI4_FACTIONS = [
+    # Base Game
+    "The Arborec",
+    "The Barony of Letnev",
+    "The Clan of Saar",
+    "The Embers of Muaat",
+    "The Emirates of Hacan",
+    "The Federation of Sol",
+    "The Ghosts of Creuss",
+    "The L1Z1X Mindnet",
+    "The Mentak Coalition",
+    "The Naalu Collective",
+    "The Nekro Virus",
+    "The Sardakk N'orr",
+    "The Universities of Jol-Nar",
+    "The Winnu",
+    "The Xxcha Kingdom",
+    "The Yin Brotherhood",
+    "The Yssaril Tribes",
+    # Prophecy of Kings Expansion
+    "The Argent Flight",
+    "The Empyrean",
+    "The Mahact Gene-Sorcerers",
+    "The Naaz-Rokha Alliance",
+    "The Nomad",
+    "The Titans of Ul",
+    "The Vuil'Raith Cabal",
+    # Bonus Factions
+    "The Council Keleres",
+]
+
+FACTION_INDEX = {i + 1: name for i, name in enumerate(TI4_FACTIONS)}
+
+SELECTION_TYPES = ("faction", "location", "strategy")
+
+
+class DraftError(Exception):
+    """A rule violation. The message is shown to the user."""
+
+
+def faction_label(index: int) -> str:
+    return f"{index}: {FACTION_INDEX[index]}"
+
+
+@dataclass
+class Draft:
+    channel_id: int
+    players: list = field(default_factory=list)
+    # 0 lobby, 1 initial selection, 2 voting, 3 snake draft
+    phase: int = 0
+    player_factions: dict = field(default_factory=dict)  # player_id -> hand
+    selected_factions: dict = field(default_factory=dict)  # id -> [pick, optional]
+    optional_factions: set = field(default_factory=set)
+    votes: dict = field(default_factory=dict)  # faction -> set of player_ids
+    final_factions: set = field(default_factory=set)
+    draft_order: list = field(default_factory=list)
+    current_picker: int = 0
+    draft_round: int = 1
+    player_choices: dict = field(default_factory=dict)  # id -> {type: value}
+    available_locations: list = field(default_factory=list)
+    available_strategies: list = field(default_factory=list)
+    map_url: str = ""
+    draft_direction: int = 1
+
+    # -- lobby -----------------------------------------------------------
+
+    def join(self, player_id: int):
+        if player_id in self.players:
+            raise DraftError("You've already joined this draft!")
+        if self.phase != 0:
+            raise DraftError("The draft has already started! You can't join now.")
+        self.players.append(player_id)
+        self.player_choices[player_id] = dict.fromkeys(SELECTION_TYPES)
+
+    def start(self):
+        if len(self.players) < 2:
+            raise DraftError("Need at least 2 players to start drafting!")
+        self.phase = 1
+        count = len(self.players)
+        self.available_locations = list(range(1, count + 1))
+        self.available_strategies = list(range(1, count + 1))
+        self.generate_map()
+        self._deal()
+
+    def generate_map(self):
+        seed = random.randint(1, 9999)
+        self.map_url = (
+            f"https://keeganw.github.io/ti4/?settings=TFFFF{len(self.players)}000"
+            f"{seed}FFF"
+        )
+
+    def _deal(self):
+        """Give each player 4 random factions."""
+        all_indices = list(FACTION_INDEX)
+        random.shuffle(all_indices)
+        assigned = set()
+        for player_id in self.players:
+            available = [idx for idx in all_indices if idx not in assigned]
+            if len(available) < 4:
+                available += random.sample(list(assigned), 4 - len(available))
+            hand = random.sample(available, 4)
+            self.player_factions[player_id] = hand
+            assigned.update(hand)
+
+    # -- phase 1: selection ----------------------------------------------
+
+    def select(self, player_id: int, faction: int, optional: int):
+        if self.phase != 1:
+            raise DraftError("This command is only available in Phase 1!")
+        self._require_player(player_id)
+        if player_id in self.selected_factions:
+            raise DraftError("You've already made your selection!")
+        hand = self.player_factions[player_id]
+        if faction not in hand or optional not in hand:
+            raise DraftError("Both factions must be from your assigned factions!")
+        if faction == optional:
+            raise DraftError("You must select two different factions!")
+
+        self.selected_factions[player_id] = [faction, optional]
+        self.final_factions.add(faction)
+        self.optional_factions.add(optional)
+
+        if len(self.selected_factions) == len(self.players):
+            self.draft_order = self.players.copy()
+            random.shuffle(self.draft_order)
+            self.current_voter = 0
+            self.phase = 2
+
+    # -- phase 2: voting --------------------------------------------------
+
+    def cast_vote(self, player_id: int, faction: int) -> bool:
+        """Record a vote. Returns True if it voted the faction in."""
+        if self.phase != 2:
+            raise DraftError("This command is only available in Phase 2!")
+        self._require_player(player_id)
+        if player_id != self.draft_order[self.current_voter]:
+            raise DraftError(
+                "It's not your turn to vote! It's "
+                f"<@{self.draft_order[self.current_voter]}>'s turn."
+            )
+        if faction not in self.optional_factions:
+            raise DraftError("This faction is not in the optional pool!")
+        if faction in self.final_factions:
+            raise DraftError("This faction has already been voted in!")
+
+        self.votes.setdefault(faction, set()).add(player_id)
+        voted_in = len(self.votes[faction]) >= 2
+        if voted_in:
+            self.final_factions.add(faction)
+            self.optional_factions.remove(faction)
+
+        self.current_voter = (self.current_voter + 1) % len(self.draft_order)
+        all_voted = all(
+            any(voter in votes for votes in self.votes.values())
+            for voter in self.draft_order
+        )
+        if not self.optional_factions or all_voted:
+            self.phase = 3
+        return voted_in
+
+    # -- phase 3: snake draft --------------------------------------------
+
+    def pick(self, player_id: int, selection_type: str, value: str) -> int:
+        """Make one snake-draft pick. Returns the numeric value picked."""
+        if self.phase != 3:
+            raise DraftError("This command is only available in Phase 3!")
+        self._require_player(player_id)
+        if player_id != self.draft_order[self.current_picker]:
+            raise DraftError("It's not your turn to pick!")
+        selection_type = selection_type.lower()
+        if selection_type not in SELECTION_TYPES:
+            raise DraftError(
+                "Invalid selection type! Choose from: faction, location, strategy"
+            )
+        if self.player_choices[player_id][selection_type] is not None:
+            raise DraftError(f"You've already selected your {selection_type}!")
+        try:
+            number = int(value)
+        except ValueError:
+            raise DraftError(f"{selection_type.title()} must be a number!") from None
+
+        if selection_type == "faction":
+            if number not in self.final_factions:
+                raise DraftError(
+                    "Invalid faction! Choose from the available factions (by index)."
+                )
+        else:
+            pool = (
+                self.available_locations
+                if selection_type == "location"
+                else self.available_strategies
+            )
+            if number not in pool:
+                raise DraftError(f"Invalid {selection_type}! Choose an available one.")
+            pool.remove(number)
+
+        self.player_choices[player_id][selection_type] = number
+        self._advance_picker()
+        return number
+
+    def _advance_picker(self):
+        self.current_picker += self.draft_direction
+        if not 0 <= self.current_picker < len(self.draft_order):
+            # End of round: reverse direction
+            self.draft_direction *= -1
+            if self.draft_direction == 1:
+                self.draft_round += 1
+                self.current_picker = 0
+            else:
+                self.current_picker = len(self.draft_order) - 1
+
+    @property
+    def is_complete(self) -> bool:
+        return bool(self.player_choices) and all(
+            value is not None
+            for choices in self.player_choices.values()
+            for value in choices.values()
+        )
+
+    def _require_player(self, player_id: int):
+        if player_id not in self.players:
+            raise DraftError("You're not part of this draft!")
+
+    # -- persistence ------------------------------------------------------
+
+    def save(self):
+        with open(f"draft_{self.channel_id}.json", "w") as f:
+            data = {
+                "channel_id": self.channel_id,
+                "players": self.players,
+                "phase": self.phase,
+                "player_factions": self.player_factions,
+                "selected_factions": self.selected_factions,
+                "optional_factions": list(self.optional_factions),
+                "votes": {k: list(v) for k, v in self.votes.items()},
+                "final_factions": list(self.final_factions),
+                "draft_order": self.draft_order,
+                "current_picker": self.current_picker,
+                "draft_round": self.draft_round,
+                "player_choices": self.player_choices,
+                "available_locations": self.available_locations,
+                "available_strategies": self.available_strategies,
+                "map_url": self.map_url,
+            }
+            json.dump(data, f, indent=4)
+
+    @classmethod
+    def load(cls, channel_id: int):
+        try:
+            with open(f"draft_{channel_id}.json") as f:
+                data = json.load(f)
+        except FileNotFoundError:
+            return None
+        data["optional_factions"] = set(data["optional_factions"])
+        data["final_factions"] = set(data["final_factions"])
+        data["votes"] = {k: set(v) for k, v in data["votes"].items()}
+        return cls(**data)

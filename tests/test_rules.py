@@ -1,7 +1,7 @@
 import pytest
 from helpers import current_picker, lobby, next_pick, picking, selecting
 
-from draft import DraftError
+from draft import FACTION_INDEX, DraftError, faction_pool
 
 
 @pytest.mark.parametrize("count", range(2, 9))
@@ -24,7 +24,7 @@ def test_need_two_players():
 def test_select_requires_factions_from_hand():
     draft = selecting()
     hand = draft.player_factions[1]
-    other = next(f for f in range(1, 26) if f not in hand)
+    other = next(f for f in FACTION_INDEX if f not in hand)
     with pytest.raises(DraftError, match="assigned factions"):
         draft.select(1, hand[0], other)
 
@@ -91,7 +91,7 @@ def test_player_cap():
 
 
 @pytest.mark.parametrize("count", range(2, 9))
-@pytest.mark.parametrize("pool_size", [17, 25])
+@pytest.mark.parametrize("pool_size", [17, 25, 30])
 def test_every_player_gets_an_exclusive_faction(count, pool_size):
     """Without one, a player could be left with nothing they can select."""
     for _ in range(50):
@@ -104,3 +104,18 @@ def test_every_player_gets_an_exclusive_faction(count, pool_size):
             assert set(hand) - others
         if count * 4 <= pool_size:
             assert len({f for hand in hands for f in hand}) == count * 4
+
+
+def test_faction_numbers_are_stable():
+    assert FACTION_INDEX[25] == "The Council Keleres"
+    assert FACTION_INDEX[26] == "Last Bastion"
+    assert FACTION_INDEX[30] == "The Firmament / The Obsidian"
+    assert len(FACTION_INDEX) == 30
+
+
+def test_faction_sets():
+    assert faction_pool() == list(range(1, 31))
+    assert faction_pool("base") == list(range(1, 18))
+    assert faction_pool(" Thunders_Edge ") == [*range(1, 18), *range(26, 31)]
+    with pytest.raises(ValueError, match="Unknown faction set"):
+        faction_pool("thunder")

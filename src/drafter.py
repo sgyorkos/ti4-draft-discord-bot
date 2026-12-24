@@ -6,7 +6,7 @@ import discord
 from discord.ext import commands
 from dotenv import load_dotenv
 
-from draft import Draft, DraftError, faction_label
+from draft import Draft, DraftError, faction_label, faction_pool
 
 # Load environment variables
 load_dotenv()
@@ -14,6 +14,8 @@ load_dotenv()
 DATA_DIR = Path(
     os.getenv("DRAFT_DATA_DIR") or Path(__file__).resolve().parent.parent / "data"
 )
+
+FACTION_POOL = faction_pool(os.getenv("FACTION_SETS"))
 
 # Bot configuration
 intents = discord.Intents.default()
@@ -200,7 +202,7 @@ async def start_drafting(ctx):
     """Start the actual drafting process."""
     draft = get_draft(ctx)
     draft.require_player(ctx.author.id)
-    draft.start()
+    draft.start(FACTION_POOL)
     draft.save(DATA_DIR)
 
     lines = []

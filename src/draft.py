@@ -7,37 +7,48 @@ import random
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-# TI4 Factions
-TI4_FACTIONS = [
-    # Base Game
-    "The Arborec",
-    "The Barony of Letnev",
-    "The Clan of Saar",
-    "The Embers of Muaat",
-    "The Emirates of Hacan",
-    "The Federation of Sol",
-    "The Ghosts of Creuss",
-    "The L1Z1X Mindnet",
-    "The Mentak Coalition",
-    "The Naalu Collective",
-    "The Nekro Virus",
-    "The Sardakk N'orr",
-    "The Universities of Jol-Nar",
-    "The Winnu",
-    "The Xxcha Kingdom",
-    "The Yin Brotherhood",
-    "The Yssaril Tribes",
-    # Prophecy of Kings Expansion
-    "The Argent Flight",
-    "The Empyrean",
-    "The Mahact Gene-Sorcerers",
-    "The Naaz-Rokha Alliance",
-    "The Nomad",
-    "The Titans of Ul",
-    "The Vuil'Raith Cabal",
-    # Bonus Factions
-    "The Council Keleres",
-]
+# Faction numbers come from this order, so only ever add to the end
+FACTION_SETS = {
+    "base": [
+        "The Arborec",
+        "The Barony of Letnev",
+        "The Clan of Saar",
+        "The Embers of Muaat",
+        "The Emirates of Hacan",
+        "The Federation of Sol",
+        "The Ghosts of Creuss",
+        "The L1Z1X Mindnet",
+        "The Mentak Coalition",
+        "The Naalu Collective",
+        "The Nekro Virus",
+        "The Sardakk N'orr",
+        "The Universities of Jol-Nar",
+        "The Winnu",
+        "The Xxcha Kingdom",
+        "The Yin Brotherhood",
+        "The Yssaril Tribes",
+    ],
+    "prophecy_of_kings": [
+        "The Argent Flight",
+        "The Empyrean",
+        "The Mahact Gene-Sorcerers",
+        "The Naaz-Rokha Alliance",
+        "The Nomad",
+        "The Titans of Ul",
+        "The Vuil'Raith Cabal",
+    ],
+    "keleres": [
+        "The Council Keleres",
+    ],
+    "thunders_edge": [
+        "Last Bastion",
+        "The Ral Nel Consortium",
+        "The Deepwrought Scholarate",
+        "The Crimson Rebellion",
+        "The Firmament / The Obsidian",
+    ],
+}
+TI4_FACTIONS = [name for names in FACTION_SETS.values() for name in names]
 
 FACTION_INDEX = {i + 1: name for i, name in enumerate(TI4_FACTIONS)}
 
@@ -51,6 +62,25 @@ INT_KEYED = ("player_factions", "selected_factions", "player_choices", "votes")
 
 class DraftError(Exception):
     """A rule violation. The message is shown to the user."""
+
+
+def faction_pool(setting: str | None = None) -> list[int]:
+    """Faction numbers for a comma-separated list of sets; all sets if empty.
+
+    The base game is always included.
+    """
+    wanted = {name.strip().lower() for name in (setting or "").split(",")} - {""}
+    unknown = wanted - FACTION_SETS.keys()
+    if unknown:
+        raise ValueError(
+            f"Unknown faction set(s): {', '.join(sorted(unknown))}. "
+            f"Choose from: {', '.join(FACTION_SETS)}"
+        )
+    if not wanted:
+        wanted = set(FACTION_SETS)
+    wanted.add("base")
+    names = {name for key in wanted for name in FACTION_SETS[key]}
+    return [index for index, name in FACTION_INDEX.items() if name in names]
 
 
 def faction_label(index: int) -> str:

@@ -8,7 +8,7 @@ from discord.ext import commands
 from helpers import CHANNEL, current_picker, current_voter, next_pick
 
 import drafter
-from draft import DraftError
+from draft import DraftError, faction_pool
 
 
 @pytest.fixture(autouse=True)
@@ -54,8 +54,12 @@ def restart():
     return drafter.active_drafts[CHANNEL]
 
 
+@pytest.mark.parametrize("sets", ["", "base"])
 @pytest.mark.parametrize("count", range(2, 9))
-def test_full_draft_with_a_restart_before_every_turn(count, isolated_bot):
+def test_full_draft_with_a_restart_before_every_turn(
+    count, sets, isolated_bot, monkeypatch
+):
+    monkeypatch.setattr(drafter, "FACTION_POOL", faction_pool(sets))
     open_draft(count)
     run("start", 1)
     draft = restart()

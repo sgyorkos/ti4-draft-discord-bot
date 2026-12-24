@@ -5,37 +5,88 @@ A Discord bot for managing Twilight Imperium 4th Edition faction drafts.
 ## Setup
 
 1. Create a new Discord application and bot at https://discord.com/developers/applications
-2. Copy your bot token
-3. Create a `.env` file in the project root with the following content:
+2. On the bot's settings page, turn on the **Message Content Intent**
+3. Copy your bot token
+4. Create a `.env` file in the project root with the following content:
    ```
    DISCORD_TOKEN=your_bot_token_here
    ```
-4. Install uv - https://docs.astral.sh/uv/getting-started/installation/
-5. Install the required dependencies:
+5. Install uv - https://docs.astral.sh/uv/getting-started/installation/
+6. Install the required dependencies:
    ```bash
    uv sync
    ```
-6. Run the bot:
+7. Run the bot:
    ```bash
-   python src/drafter.py
+   uv run src/drafter.py
    ```
+
+## Configuration
+
+These optional settings can also go in `.env`.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `FACTION_SETS` | all sets | Comma-separated list of `base`, `prophecy_of_kings`, `keleres`, `thunders_edge`. `base` is always included. |
+| `DRAFT_DATA_DIR` | `data/` in the project | Where drafts are saved |
+
+For example, to play without Thunder's Edge:
+
+```
+FACTION_SETS=base,prophecy_of_kings,keleres
+```
 
 ## Commands
 
-- `!startdraft` - Start a new faction draft
-- `!list` - List available factions
+Factions are always chosen by their number, as shown by the bot.
 
-Phase 0 commands:
-- `!join` - Join the current draft
-- `!start` - Begin the drafting process (requires at least 2 players)
+Any time:
 
-Phase 1 commands:
-- `!select <faction> <optional faction>` - Select two factions, one to put in the draft and one to optionally be added
+- `!startdraft` - Start a new draft in this channel
+- `!status` - Show the phase, whose turn it is, and the picks so far
+- `!list` - Show your factions (Phase 1) or what is still available
+- `!load` - Resume this channel's saved draft after the bot restarts
+- `!cancel` - Cancel the draft (only the person who ran `!startdraft`)
+- `!help` - List the commands
 
-Phase 2 commands:
-- `!vote <faction>` - The faction you are voting on
+Before the draft starts (2 to 8 players):
 
-Phase 3 commands:
-- `!pick <faction|lication|strategy card>` - Pick a faction during your turn
+- `!join` - Join the draft
+- `!leave` - Leave the draft
+- `!start` - Deal factions and begin (players only)
 
-The bot will automatically track turns and available factions, and will announce when the draft is complete.
+Phase 1, choosing factions:
+
+- `!select <faction> <optional faction>` - From your four factions, put one in
+  the draft and offer a second for the vote
+- `!regenerate-map` - Get a new map
+
+Phase 2, voting:
+
+- `!vote <faction>` - Vote for an optional faction, in turn order. Two votes add
+  it to the draft.
+
+Phase 3, snake draft:
+
+- `!pick <faction|location|strategy> <number>` - Make one pick on your turn. You
+  get three turns: one faction, one location and one strategy order.
+
+## Rules worth knowing
+
+- Two players can't put the same faction in the draft, and a faction can only be
+  picked once.
+- With many players and few faction sets, some factions appear in more than one
+  hand. Every hand always has at least one faction nobody else holds.
+- A draft is saved after every change and its save is deleted when it finishes
+  or is cancelled.
+
+## Development
+
+```bash
+uv run pytest
+uv run ruff check
+uv run ruff format --check
+```
+
+The draft rules are in `src/draft.py`; the Discord commands are in
+`src/drafter.py`.

@@ -1,3 +1,4 @@
+import logging
 import os
 from pathlib import Path
 
@@ -19,11 +20,21 @@ intents = discord.Intents.default()
 intents.message_content = True
 bot = commands.Bot(command_prefix="!", intents=intents)
 
+log = logging.getLogger("discord.drafter")
+
 # Draft state
 active_drafts: dict[int, Draft] = {}
 
 LOCATION_HELP = "(1 is the top of the map, 2 is the next clockwise, and so on)"
 PICK_HELP = "Use !pick <faction/location/strategy> <value> to make your selection."
+
+
+PHASE_NAMES = {
+    0: "Waiting for players",
+    1: "Phase 1: choosing factions",
+    2: "Phase 2: voting",
+    3: "Phase 3: snake draft",
+}
 
 
 def get_draft(ctx) -> Draft:
@@ -80,11 +91,17 @@ async def on_ready():
 
 @bot.event
 async def on_command_error(ctx, error):
+    if isinstance(error, commands.CommandNotFound):
+        return
+    if isinstance(error, commands.MissingRequiredArgument | commands.BadArgument):
+        await ctx.send(f"Usage: !{ctx.command.name} {ctx.command.signature}")
+        return
     original = getattr(error, "original", error)
     if isinstance(original, DraftError):
         await ctx.send(str(original))
         return
-    raise error
+    log.error("Command %s failed", ctx.command, exc_info=original)
+    await ctx.send("Something went wrong with that command. Check the bot's log.")
 
 
 @bot.command(name="startdraft")
@@ -93,8 +110,11 @@ async def start_draft(ctx):
     if ctx.channel.id in active_drafts:
         raise DraftError("A draft is already in progress in this channel!")
     if Draft.exists(ctx.channel.id, DATA_DIR):
-        raise DraftError("This channel has a saved draft. Use !load to resume it.")
-    draft = Draft(channel_id=ctx.channel.id)
+        raise DraftError(
+            "This channel has a saved draft. Use !load to resume it, or !cancel "
+            "to discard it."
+        )
+    draft = Draft(channel_id=ctx.channel.id, creator_id=ctx.author.id)
     draft.save(DATA_DIR)
     active_drafts[ctx.channel.id] = draft
     await ctx.send("TI4 Faction Draft started! Use !join to join the draft.")
@@ -110,6 +130,69 @@ async def join_draft(ctx):
         f"{ctx.author.mention} has joined the draft! ({len(draft.players)} players). "
         "To start the draft, run the command !start"
     )
+
+
+@bot.command(name="leave")
+async def leave_draft(ctx):
+    """Leave a draft that hasn't started yet."""
+    draft = get_draft(ctx)
+    draft.leave(ctx.author.id)
+    draft.save(DATA_DIR)
+    await ctx.send(
+        f"{ctx.author.mention} has left the draft. ({len(draft.players)} players)"
+    )
+
+
+@bot.command(name="cancel")
+async def cancel_draft(ctx):
+    """Cancel this channel's draft and delete its save."""
+    draft = active_drafts.get(ctx.channel.id)
+    if draft is None:
+        try:
+            draft = Draft.load(ctx.channel.id, DATA_DIR)
+        except DraftError:
+            Draft(channel_id=ctx.channel.id).delete(DATA_DIR)
+            await ctx.send("Discarded an unreadable saved draft.")
+            return
+    if draft is None:
+        raise DraftError("There's no draft to cancel.")
+    if ctx.author.id != draft.creator_id:
+        raise DraftError(
+            f"Only <@{draft.creator_id}>, who started this draft, can cancel it."
+        )
+    draft.delete(DATA_DIR)
+    active_drafts.pop(ctx.channel.id, None)
+    await ctx.send("Draft cancelled.")
+
+
+@bot.command(name="status")
+async def draft_status(ctx):
+    """Show the phase, whose turn it is, and the picks so far."""
+    draft = get_draft(ctx)
+    names = {player_id: await player_name(player_id) for player_id in draft.players}
+    lines = [
+        PHASE_NAMES[draft.phase],
+        "Players: " + (", ".join(names.values()) or "None yet"),
+    ]
+    if draft.phase == 1:
+        waiting = [
+            name for pid, name in names.items() if pid not in draft.selected_factions
+        ]
+        lines.append("Waiting on: " + ", ".join(waiting))
+    elif draft.phase == 2:
+        lines.append(f"Turn to vote: {names[draft.draft_order[draft.current_voter]]}")
+    elif draft.phase == 3:
+        lines.append(f"Turn to pick: {names[draft.draft_order[draft.current_picker]]}")
+        for player_id in draft.draft_order:
+            choices = draft.player_choices[player_id]
+            faction = choices["faction"]
+            lines.append(
+                f"{names[player_id]}: "
+                f"faction {faction_label(faction) if faction else '-'}, "
+                f"location {choices['location'] or '-'}, "
+                f"strategy {choices['strategy'] or '-'}"
+            )
+    await ctx.send("\n".join(lines))
 
 
 @bot.command(name="start")
@@ -276,7 +359,9 @@ async def list_factions(ctx):
     elif draft.phase == 3:
         await ctx.send("\n".join([*board_lines(draft), f"Map URL: {draft.map_url}"]))
     else:
-        raise DraftError("The draft is not in progress!")
+        raise DraftError(
+            "The draft hasn't started yet. Use !status to see who has joined."
+        )
 
 
 @bot.command(name="regenerate-map")

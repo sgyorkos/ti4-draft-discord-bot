@@ -77,6 +77,7 @@ class Draft:
     available_strategies: list = field(default_factory=list)
     map_url: str = ""
     draft_direction: int = 1
+    creator_id: int | None = None
 
     # -- lobby -----------------------------------------------------------
 
@@ -89,6 +90,13 @@ class Draft:
             raise DraftError(f"This draft is full ({MAX_PLAYERS} players).")
         self.players.append(player_id)
         self.player_choices[player_id] = dict.fromkeys(SELECTION_TYPES)
+
+    def leave(self, player_id: int):
+        if self.phase != 0:
+            raise DraftError("The draft has already started! You can't leave now.")
+        self.require_player(player_id)
+        self.players.remove(player_id)
+        del self.player_choices[player_id]
 
     def start(self, pool=None):
         """Deal hands from `pool`, a collection of faction indices."""

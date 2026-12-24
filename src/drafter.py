@@ -6,6 +6,7 @@ import discord
 from discord.ext import commands
 from dotenv import load_dotenv
 
+import testmode
 from draft import Draft, DraftError, faction_label, faction_pool
 
 # Load environment variables
@@ -48,8 +49,16 @@ def get_draft(ctx) -> Draft:
 
 
 async def player_name(player_id: int) -> str:
+    if testmode.is_test_player(player_id):
+        return f"test-player-{player_id}"
     user = bot.get_user(player_id) or await bot.fetch_user(player_id)
     return user.name
+
+
+def can_manage_channels(ctx) -> bool:
+    if testmode.is_test_player(ctx.author.id):
+        return False
+    return ctx.channel.permissions_for(ctx.author).manage_channels
 
 
 def factions_line(label: str, indices) -> str:
@@ -158,8 +167,7 @@ async def cancel_draft(ctx):
             return
     if draft is None:
         raise DraftError("There's no draft to cancel.")
-    is_moderator = ctx.channel.permissions_for(ctx.author).manage_channels
-    if ctx.author.id != draft.creator_id and not is_moderator:
+    if ctx.author.id != draft.creator_id and not can_manage_channels(ctx):
         raise DraftError(
             f"Only <@{draft.creator_id}>, who started this draft, or someone who "
             "can manage channels can cancel it."
@@ -393,6 +401,10 @@ async def regenerate_map(ctx):
     draft.generate_map()
     draft.save(DATA_DIR)
     await ctx.send(f"Map URL regenerated: {draft.map_url}")
+
+
+if os.getenv("TEST_USER_ID"):
+    testmode.setup(bot, int(os.environ["TEST_USER_ID"]))
 
 
 def main():

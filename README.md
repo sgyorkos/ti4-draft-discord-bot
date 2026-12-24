@@ -82,6 +82,25 @@ Phase 3, snake draft:
 - A draft is saved after every change and its save is deleted once the final
   results are posted or it is cancelled.
 
+## Testing with one account
+
+Set `TEST_USER_ID` in `.env` to your Discord user ID (turn on Developer Mode,
+then right-click your name and copy the ID) and restart the bot. You can then
+run any command as a made-up player numbered 1 to 8, alongside yourself:
+
+```
+!startdraft
+!join
+!as 2 join
+!start
+!select 4 9
+!as 2 select 12 20
+```
+
+Use the faction numbers the bot dealt. Test players appear as `<@2>` in turn
+messages; answer for them with `!as 2 vote ...` or `!as 2 pick ...`. Use a test
+server, and remove the setting when you're done.
+
 ## Development
 
 ```bash

@@ -95,7 +95,7 @@ async def on_ready():
 async def on_command_error(ctx, error):
     if isinstance(error, commands.CommandNotFound):
         return
-    if isinstance(error, commands.MissingRequiredArgument | commands.BadArgument):
+    if isinstance(error, commands.UserInputError):
         await ctx.send(f"Usage: !{ctx.command.name} {ctx.command.signature}")
         return
     original = getattr(error, "original", error)
@@ -158,9 +158,11 @@ async def cancel_draft(ctx):
             return
     if draft is None:
         raise DraftError("There's no draft to cancel.")
-    if ctx.author.id != draft.creator_id:
+    is_moderator = ctx.channel.permissions_for(ctx.author).manage_channels
+    if ctx.author.id != draft.creator_id and not is_moderator:
         raise DraftError(
-            f"Only <@{draft.creator_id}>, who started this draft, can cancel it."
+            f"Only <@{draft.creator_id}>, who started this draft, or someone who "
+            "can manage channels can cancel it."
         )
     draft.delete(DATA_DIR)
     active_drafts.pop(ctx.channel.id, None)
@@ -171,6 +173,10 @@ async def cancel_draft(ctx):
 async def draft_status(ctx):
     """Show the phase, whose turn it is, and the picks so far."""
     draft = get_draft(ctx)
+    if draft.is_complete:
+        # Posting the results failed earlier, so try again
+        await finish_draft(ctx, draft)
+        return
     names = {player_id: await player_name(player_id) for player_id in draft.players}
     lines = [
         PHASE_NAMES[draft.phase],
@@ -223,14 +229,16 @@ async def select_factions(ctx, faction_index: int, optional_faction_index: int):
     draft = get_draft(ctx)
     draft.select(ctx.author.id, faction_index, optional_faction_index)
     draft.save(DATA_DIR)
+    # Read before awaiting: another command can move the draft on in the meantime
+    phase = draft.phase
 
     await ctx.send(
         f"{ctx.author.mention} has selected {faction_label(faction_index)} as "
         f"selectable and {faction_label(optional_faction_index)} as optional."
     )
-    if draft.phase == 2:
+    if phase == 2:
         await announce_voting(ctx, draft)
-    elif draft.phase == 3:
+    elif phase == 3:
         await announce_picking(ctx, draft, "Nothing is left to vote on.")
 
 
@@ -254,22 +262,24 @@ async def vote_faction(ctx, faction_index: int):
     draft = get_draft(ctx)
     voted_in = draft.cast_vote(ctx.author.id, faction_index)
     draft.save(DATA_DIR)
-
-    if voted_in:
-        await ctx.send(
-            f"{faction_label(faction_index)} has received enough votes and is now "
-            "selectable!"
-        )
-    if draft.phase == 3:
-        await announce_picking(ctx, draft, "Voting phase complete!")
-        return
+    # Read before awaiting: another command can move the draft on in the meantime
+    phase = draft.phase
     lines = ["The vote count is now:"]
     lines.extend(
         f"{faction_label(faction)}: {len(votes)} votes"
         for faction, votes in draft.votes.items()
     )
     lines.append(f"It's <@{draft.draft_order[draft.current_voter]}>'s turn to vote!")
-    await ctx.send("\n".join(lines))
+
+    if voted_in:
+        await ctx.send(
+            f"{faction_label(faction_index)} has received enough votes and is now "
+            "selectable!"
+        )
+    if phase == 3:
+        await announce_picking(ctx, draft, "Voting phase complete!")
+    else:
+        await ctx.send("\n".join(lines))
 
 
 async def announce_picking(ctx, draft: Draft, reason: str):
@@ -290,27 +300,34 @@ async def pick_selection(ctx, selection_type: str, value: str):
     """Pick a faction, location, or strategy order."""
     draft = get_draft(ctx)
     number = draft.pick(ctx.author.id, selection_type, value)
-    if draft.is_complete:
-        draft.delete(DATA_DIR)
-        del active_drafts[ctx.channel.id]
-    else:
-        draft.save(DATA_DIR)
+    draft.save(DATA_DIR)
 
     selection_type = selection_type.lower()
     picked = faction_label(number) if selection_type == "faction" else number
-    await ctx.send(
-        f"{ctx.author.mention} has selected {picked} as their {selection_type}."
-    )
+    confirmation = f"{ctx.author.mention} has selected {picked} as their "
+    confirmation += f"{selection_type}."
 
+    # Read before awaiting: another command can move the draft on in the meantime
     if draft.is_complete:
-        await announce_results(ctx, draft)
+        await ctx.send(confirmation)
+        await finish_draft(ctx, draft)
         return
 
     next_id = draft.draft_order[draft.current_picker]
     lines = board_lines(draft, draft.player_choices[next_id])
     lines.append(f"It's <@{next_id}>'s turn to pick!")
     lines.append(PICK_HELP)
+    await ctx.send(confirmation)
     await ctx.send("\n".join(lines))
+
+
+async def finish_draft(ctx, draft: Draft):
+    """Post the results, and only then throw the draft away."""
+    await announce_results(ctx, draft)
+    # It may have been cancelled or replaced while the results were being sent
+    if active_drafts.get(ctx.channel.id) is draft:
+        draft.delete(DATA_DIR)
+        del active_drafts[ctx.channel.id]
 
 
 async def announce_results(ctx, draft: Draft):

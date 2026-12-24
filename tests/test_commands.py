@@ -25,14 +25,24 @@ def isolated_bot(tmp_path, monkeypatch):
 sent: list[str] = []
 
 
-def run(command: str, user: int, *args):
+MODERATOR = 99
+
+
+def run(command: str, user: int, *args, fail_on: str | None = None):
     async def send(message):
         assert len(message) <= 2000, "Discord would reject this message"
+        if fail_on and fail_on in message:
+            raise RuntimeError("Discord is down")
         sent.append(message)
 
     ctx = SimpleNamespace(
         send=send,
-        channel=SimpleNamespace(id=CHANNEL),
+        channel=SimpleNamespace(
+            id=CHANNEL,
+            permissions_for=lambda member: SimpleNamespace(
+                manage_channels=member.id == MODERATOR
+            ),
+        ),
         author=SimpleNamespace(id=user, mention=f"<@{user}>"),
     )
     sent.clear()
@@ -98,6 +108,62 @@ def test_only_the_creator_can_cancel():
     run("startdraft", 2)
 
 
+def test_moderator_can_cancel():
+    open_draft(2)
+    assert run("cancel", MODERATOR) == "Draft cancelled."
+
+
+def test_results_survive_a_failed_send(isolated_bot):
+    open_draft(2)
+    run("start", 1)
+    draft = drafter.active_drafts[CHANNEL]
+    draft.player_factions = {1: [1, 2, 3, 4], 2: [1, 2, 6, 7]}
+    run("select", 1, 1, 2)
+    run("select", 2, 2, 1)
+    for _ in range(5):
+        kind, value = next_pick(draft)
+        run("pick", current_picker(draft), kind, str(value))
+    kind, value = next_pick(draft)
+    with pytest.raises(RuntimeError):
+        run("pick", current_picker(draft), kind, str(value), fail_on="Draft complete")
+
+    restart()
+    assert "Draft complete!" in run("status", 1)
+    assert CHANNEL not in drafter.active_drafts
+    assert not list(isolated_bot.iterdir())
+
+
+def test_voting_is_announced_once_when_selections_overlap():
+    open_draft(2)
+    run("start", 1)
+    draft = drafter.active_drafts[CHANNEL]
+    draft.player_factions = {1: [1, 2, 3, 4], 2: [5, 6, 7, 8]}
+    messages = []
+
+    async def send(message):
+        messages.append(message)
+        await asyncio.sleep(0)  # let the other command run, as a real send would
+
+    async def both():
+        select = drafter.bot.get_command("select").callback
+        await asyncio.gather(
+            *(
+                select(
+                    SimpleNamespace(
+                        send=send,
+                        channel=SimpleNamespace(id=CHANNEL),
+                        author=SimpleNamespace(id=user, mention=f"<@{user}>"),
+                    ),
+                    *draft.player_factions[user][:2],
+                )
+                for user in (1, 2)
+            )
+        )
+
+    asyncio.run(both())
+    assert sum("Moving to Phase 2" in message for message in messages) == 1
+
+
 def test_cancel_discards_an_unreadable_save(isolated_bot):
     (isolated_bot / f"draft_{CHANNEL}.json").write_text("{not json")
     assert "unreadable" in run("cancel", 5)
@@ -123,6 +189,7 @@ def test_outsider_cannot_start():
     ("error", "reply"),
     [
         (commands.BadArgument(), "Usage: !select <faction_index>"),
+        (commands.ExpectedClosingQuoteError('"'), "Usage: !select"),
         (commands.CommandInvokeError(DraftError("Nope")), "Nope"),
         (commands.CommandInvokeError(RuntimeError()), "Something went wrong"),
     ],

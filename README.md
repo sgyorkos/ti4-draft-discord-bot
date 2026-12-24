@@ -43,10 +43,12 @@ Factions are always chosen by their number, as shown by the bot.
 Any time:
 
 - `!startdraft` - Start a new draft in this channel
-- `!status` - Show the phase, whose turn it is, and the picks so far
+- `!status` - Show the phase, whose turn it is, and the picks so far. If posting
+  the final results failed, this posts them again.
 - `!list` - Show your factions (Phase 1) or what is still available
 - `!load` - Resume this channel's saved draft after the bot restarts
-- `!cancel` - Cancel the draft (only the person who ran `!startdraft`)
+- `!cancel` - Cancel the draft (the person who ran `!startdraft`, or someone who
+  can manage channels)
 - `!help` - List the commands
 
 Before the draft starts (2 to 8 players):
@@ -77,8 +79,8 @@ Phase 3, snake draft:
   picked once.
 - With many players and few faction sets, some factions appear in more than one
   hand. Every hand always has at least one faction nobody else holds.
-- A draft is saved after every change and its save is deleted when it finishes
-  or is cancelled.
+- A draft is saved after every change and its save is deleted once the final
+  results are posted or it is cancelled.
 
 ## Development
 

@@ -8,6 +8,7 @@ from dotenv import load_dotenv
 
 import testmode
 from draft import Draft, DraftError, faction_label, faction_pool
+from slices import describe_slice
 
 # Load environment variables
 load_dotenv()
@@ -29,7 +30,9 @@ log = logging.getLogger("discord.drafter")
 active_drafts: dict[int, Draft] = {}
 
 LOCATION_HELP = "(1 is the top of the map, 2 is the next clockwise, and so on)"
-PICK_HELP = "Use !pick <faction/location/strategy> <value> to make your selection."
+PICK_HELP = (
+    "Use !pick <faction/slice/location/strategy> <value> to make your selection."
+)
 
 
 PHASE_NAMES = {
@@ -69,12 +72,24 @@ def numbers_line(label: str, numbers) -> str:
     return f"{label}: " + (", ".join(map(str, numbers)) or "None")
 
 
+def slice_messages(draft: Draft) -> list[str]:
+    """One message per unpicked slice, to stay under Discord's length limit."""
+    return [describe_slice(i, draft.slices[i - 1]) for i in draft.available_slices]
+
+
+async def send_all(ctx, messages):
+    for message in messages:
+        await ctx.send(message)
+
+
 def board_lines(draft: Draft, choices: dict | None = None) -> list[str]:
     """What's still on offer, limited to what `choices` hasn't filled yet."""
     lines = []
     if choices is None or choices["faction"] is None:
         taken = {c["faction"] for c in draft.player_choices.values()}
         lines.append(factions_line("Available factions", draft.final_factions - taken))
+    if choices is None or choices["slice"] is None:
+        lines.append(numbers_line("Available slices", draft.available_slices))
     if choices is None or choices["location"] is None:
         lines.append(
             numbers_line(
@@ -205,6 +220,7 @@ async def draft_status(ctx):
             lines.append(
                 f"{names[player_id]}: "
                 f"faction {faction_label(faction) if faction else '-'}, "
+                f"slice {choices['slice'] or '-'}, "
                 f"location {choices['location'] or '-'}, "
                 f"strategy {choices['strategy'] or '-'}"
             )
@@ -212,11 +228,15 @@ async def draft_status(ctx):
 
 
 @bot.command(name="start")
-async def start_drafting(ctx):
-    """Start the actual drafting process."""
+async def start_drafting(ctx, expansion: str = ""):
+    """Deal and begin. `!start te` adds Thunder's Edge map tiles."""
     draft = get_draft(ctx)
     draft.require_player(ctx.author.id)
-    draft.start(FACTION_POOL)
+    if expansion.lower() not in ("", "te"):
+        raise DraftError(
+            "Unknown option! Use !start, or !start te for Thunder's Edge tiles."
+        )
+    draft.start(FACTION_POOL, thunders_edge=expansion.lower() == "te")
     draft.save(DATA_DIR)
 
     lines = []
@@ -226,9 +246,11 @@ async def start_drafting(ctx):
     lines.append(
         "Phase 1: Each player must select one faction to be selectable and one "
         "optional faction. Use !select <faction_index> <optional_faction_index>. "
-        "Use !regenerate-map to regenerate the map."
+        "Use !regenerate-slices to deal new slices."
     )
+    slices = ["Map slices for this draft:", *slice_messages(draft)]
     await ctx.send("\n".join(lines))
+    await send_all(ctx, slices)
 
 
 @bot.command(name="select")
@@ -296,11 +318,12 @@ async def announce_picking(ctx, draft: Draft, reason: str):
         "Locations, and Strategy Order."
     ]
     lines.extend(await order_lines("Draft order", draft))
-    lines.append(f"Map URL: {draft.map_url}")
-    lines.extend(board_lines(draft))
-    lines.append(PICK_HELP)
-    lines.append(f"It's <@{draft.draft_order[draft.current_picker]}>'s turn to pick!")
+    slices = slice_messages(draft)
+    board = board_lines(draft)
+    turn = f"It's <@{draft.draft_order[draft.current_picker]}>'s turn to pick!"
     await ctx.send("\n".join(lines))
+    await send_all(ctx, slices)
+    await ctx.send("\n".join([*board, PICK_HELP, turn]))
 
 
 @bot.command(name="pick")
@@ -339,14 +362,17 @@ async def finish_draft(ctx, draft: Draft):
 
 
 async def announce_results(ctx, draft: Draft):
-    lines = ["Draft complete! Here are the final selections:"]
+    await ctx.send("Draft complete! Here are the final selections:")
+    # One message per player: slices are too long to send all together
     for player_id, choices in draft.player_choices.items():
-        lines.append(f"{await player_name(player_id)}:")
-        lines.append(f"Faction: {faction_label(choices['faction'])}")
-        lines.append(f"Location: {choices['location']}")
-        lines.append(f"Strategy Order: {choices['strategy']}")
-    lines.append(f"Map URL: {draft.map_url}")
-    await ctx.send("\n".join(lines))
+        number = choices["slice"]
+        await ctx.send(
+            f"{await player_name(player_id)}:\n"
+            f"Faction: {faction_label(choices['faction'])}\n"
+            f"Location: {choices['location']}\n"
+            f"Strategy Order: {choices['strategy']}\n"
+            f"{describe_slice(number, draft.slices[number - 1])}"
+        )
 
 
 @bot.command(name="load")
@@ -359,21 +385,20 @@ async def load_draft(ctx):
         raise DraftError("No saved draft found for this channel!")
 
     active_drafts[ctx.channel.id] = draft
-    await ctx.send(
-        f"Draft state loaded successfully!\nMap URL: {draft.map_url}\n"
-        f"Current phase: {draft.phase}"
-    )
+    await ctx.send(f"Draft state loaded successfully!\nCurrent phase: {draft.phase}")
 
 
 @bot.command(name="list")
 async def list_factions(ctx):
-    """List available factions, locations, and strategies."""
+    """List available factions, slices, locations, and strategies."""
     draft = get_draft(ctx)
     if draft.phase == 1:
         if ctx.author.id not in draft.player_factions:
             raise DraftError("You haven't been assigned factions yet!")
         hand = draft.player_factions[ctx.author.id]
+        slices = slice_messages(draft)
         await ctx.send("Your factions: " + ", ".join(map(faction_label, hand)))
+        await send_all(ctx, slices)
     elif draft.phase == 2:
         lines = [factions_line("Selectable factions", draft.final_factions)]
         if draft.optional_factions:
@@ -384,23 +409,25 @@ async def list_factions(ctx):
             )
         await ctx.send("\n".join(lines))
     elif draft.phase == 3:
-        await ctx.send("\n".join([*board_lines(draft), f"Map URL: {draft.map_url}"]))
+        slices = slice_messages(draft)
+        await ctx.send("\n".join(board_lines(draft)))
+        await send_all(ctx, slices)
     else:
         raise DraftError(
             "The draft hasn't started yet. Use !status to see who has joined."
         )
 
 
-@bot.command(name="regenerate-map")
-async def regenerate_map(ctx):
-    """Regenerate the map URL."""
+@bot.command(name="regenerate-slices")
+async def regenerate_slices(ctx):
+    """Deal a new set of map slices."""
     draft = get_draft(ctx)
     draft.require_player(ctx.author.id)
     if draft.phase != 1:
-        raise DraftError("You can only regenerate the map URL in Phase 1!")
-    draft.generate_map()
+        raise DraftError("You can only regenerate the slices in Phase 1!")
+    draft.deal_slices()
     draft.save(DATA_DIR)
-    await ctx.send(f"Map URL regenerated: {draft.map_url}")
+    await send_all(ctx, ["New map slices:", *slice_messages(draft)])
 
 
 if os.getenv("TEST_USER_ID"):

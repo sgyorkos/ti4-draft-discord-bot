@@ -55,13 +55,14 @@ Before the draft starts (2 to 8 players):
 
 - `!join` - Join the draft
 - `!leave` - Leave the draft
-- `!start` - Deal factions and begin (players only)
+- `!start` - Deal factions and map slices and begin (players only)
+- `!start te` - Same, with Thunder's Edge tiles added to the map slices
 
 Phase 1, choosing factions:
 
 - `!select <faction> <optional faction>` - From your four factions, put one in
   the draft and offer a second for the vote
-- `!regenerate-map` - Get a new map
+- `!regenerate-slices` - Deal a new set of map slices
 
 Phase 2, voting:
 
@@ -70,8 +71,20 @@ Phase 2, voting:
 
 Phase 3, snake draft:
 
-- `!pick <faction|location|strategy> <number>` - Make one pick on your turn. You
-  get three turns: one faction, one location and one strategy order.
+- `!pick <faction|slice|location|strategy> <number>` - Make one pick on your
+  turn. You get four turns: one faction, one slice, one location and one
+  strategy order.
+
+## Map slices
+
+The bot deals one slice per player: 3 blue and 2 red system tiles from the Base
+Game and Prophecy of Kings, with no tile used twice. `!start te` adds the
+Thunder's Edge tiles to that pool; its space stations count toward a slice's
+value like planets. It picks the most even of many random deals, comparing each
+slice's optimal value (every planet counted at its higher number). A slice never
+holds two wormholes of the same kind.
+
+The bot does not assign positions within a slice. Players place their own tiles.
 
 ## Rules worth knowing
 

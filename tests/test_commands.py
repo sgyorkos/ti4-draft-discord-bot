@@ -120,7 +120,7 @@ def test_results_survive_a_failed_send(isolated_bot):
     draft.player_factions = {1: [1, 2, 3, 4], 2: [1, 2, 6, 7]}
     run("select", 1, 1, 2)
     run("select", 2, 2, 1)
-    for _ in range(5):
+    for _ in range(7):
         kind, value = next_pick(draft)
         run("pick", current_picker(draft), kind, str(value))
     kind, value = next_pick(draft)

@@ -13,7 +13,7 @@ def test_snake_order(count):
         turns.append(current_picker(draft))
         kind, value = next_pick(draft)
         draft.pick(current_picker(draft), kind, str(value))
-    assert turns == order + order[::-1] + order
+    assert turns == (order + order[::-1]) * 2
 
 
 def test_need_two_players():
@@ -119,3 +119,21 @@ def test_faction_sets():
     assert faction_pool(" Thunders_Edge ") == [*range(1, 18), *range(26, 31)]
     with pytest.raises(ValueError, match="Unknown faction set"):
         faction_pool("thunder")
+
+
+@pytest.mark.parametrize("thunders_edge", [False, True])
+def test_one_slice_per_player_with_no_shared_tiles(thunders_edge):
+    draft = lobby(8)
+    draft.start(thunders_edge=thunders_edge)
+    tiles = [tile for slice_tiles in draft.slices for tile in slice_tiles]
+    assert draft.available_slices == list(range(1, 9))
+    assert len(tiles) == len(set(tiles)) == 40
+    if not thunders_edge:
+        assert max(tiles) < 97
+
+
+def test_a_slice_can_only_be_picked_once():
+    draft = picking()
+    draft.pick(current_picker(draft), "slice", "1")
+    with pytest.raises(DraftError, match="Invalid slice"):
+        draft.pick(current_picker(draft), "slice", "1")

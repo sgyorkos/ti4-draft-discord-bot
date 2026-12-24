@@ -54,6 +54,8 @@ def next_pick(draft: Draft) -> tuple[str, int]:
     if choices["faction"] is None:
         taken = {c["faction"] for c in draft.player_choices.values()}
         return "faction", min(draft.final_factions - taken)
+    if choices["slice"] is None:
+        return "slice", draft.available_slices[0]
     if choices["location"] is None:
         return "location", draft.available_locations[0]
     return "strategy", draft.available_strategies[0]

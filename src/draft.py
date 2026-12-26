@@ -7,6 +7,8 @@ import random
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from slices import generate_slices
+
 # Faction numbers come from this order, so only ever add to the end
 FACTION_SETS = {
     "base": [
@@ -54,7 +56,7 @@ FACTION_INDEX = {i + 1: name for i, name in enumerate(TI4_FACTIONS)}
 
 MAX_PLAYERS = 8
 HAND_SIZE = 4
-SELECTION_TYPES = ("faction", "location", "strategy")
+SELECTION_TYPES = ("faction", "slice", "location", "strategy")
 SAVE_VERSION = 1
 # Fields keyed by int, which JSON turns into strings
 INT_KEYED = ("player_factions", "selected_factions", "player_choices", "votes")
@@ -105,9 +107,11 @@ class Draft:
     player_choices: dict = field(default_factory=dict)  # id -> {type: value}
     available_locations: list = field(default_factory=list)
     available_strategies: list = field(default_factory=list)
-    map_url: str = ""
     draft_direction: int = 1
     creator_id: int | None = None
+    slices: list = field(default_factory=list)  # tile numbers for each slice
+    available_slices: list = field(default_factory=list)  # slice numbers left
+    thunders_edge: bool = False  # deal Thunder's Edge tiles too
 
     # -- lobby -----------------------------------------------------------
 
@@ -128,25 +132,25 @@ class Draft:
         self.players.remove(player_id)
         del self.player_choices[player_id]
 
-    def start(self, pool=None):
+    def start(self, pool=None, thunders_edge: bool = False):
         """Deal hands from `pool`, a collection of faction indices."""
         if self.phase != 0:
             raise DraftError("The draft has already started!")
         if len(self.players) < 2:
             raise DraftError("Need at least 2 players to start drafting!")
         self.phase = 1
+        self.thunders_edge = thunders_edge
         count = len(self.players)
         self.available_locations = list(range(1, count + 1))
         self.available_strategies = list(range(1, count + 1))
-        self.generate_map()
+        self.deal_slices()
         self._deal(FACTION_INDEX if pool is None else pool)
 
-    def generate_map(self):
-        seed = random.randint(1, 9999)
-        self.map_url = (
-            f"https://keeganw.github.io/ti4/?settings=TFFFF{len(self.players)}000"
-            f"{seed}FFF"
-        )
+    def deal_slices(self):
+        """Make one map slice per player."""
+        count = len(self.players)
+        self.slices = generate_slices(count, self.thunders_edge)
+        self.available_slices = list(range(1, count + 1))
 
     def _deal(self, pool):
         """Give each player 4 factions, at least one of which is theirs alone."""
@@ -236,7 +240,7 @@ class Draft:
         selection_type = selection_type.lower()
         if selection_type not in SELECTION_TYPES:
             raise DraftError(
-                "Invalid selection type! Choose from: faction, location, strategy"
+                "Invalid selection type! Choose from: " + ", ".join(SELECTION_TYPES)
             )
         if self.player_choices[player_id][selection_type] is not None:
             raise DraftError(f"You've already selected your {selection_type}!")
@@ -253,11 +257,11 @@ class Draft:
             if any(number == c["faction"] for c in self.player_choices.values()):
                 raise DraftError("That faction has already been taken!")
         else:
-            pool = (
-                self.available_locations
-                if selection_type == "location"
-                else self.available_strategies
-            )
+            pool = {
+                "slice": self.available_slices,
+                "location": self.available_locations,
+                "strategy": self.available_strategies,
+            }[selection_type]
             if number not in pool:
                 raise DraftError(f"Invalid {selection_type}! Choose an available one.")
             pool.remove(number)
@@ -320,7 +324,14 @@ class Draft:
             data["votes"] = {key: set(value) for key, value in data["votes"].items()}
             data["optional_factions"] = set(data["optional_factions"])
             data["final_factions"] = set(data["final_factions"])
-            return cls(**data)
+            # Saves made before the slice draft have a map link and no slices
+            data.pop("map_url", None)
+            draft = cls(**data)
+            for choices in draft.player_choices.values():
+                choices.setdefault("slice", None)
+            if draft.phase > 0 and not draft.slices:
+                draft.deal_slices()
+            return draft
         except FileNotFoundError:
             return None
         except (AttributeError, KeyError, TypeError, ValueError):

@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from helpers import (
     CHANNEL,
@@ -63,3 +65,20 @@ def test_delete(tmp_path):
     draft.delete(tmp_path)
     draft.delete(tmp_path)  # deleting twice is fine
     assert not Draft.exists(CHANNEL, tmp_path)
+
+
+def test_save_from_before_slices_still_loads(tmp_path):
+    draft = picking()
+    draft.save(tmp_path)
+    path = Draft.save_path(CHANNEL, tmp_path)
+    data = json.loads(path.read_text())
+    for key in ("slices", "available_slices", "thunders_edge"):
+        del data[key]
+    for choices in data["player_choices"].values():
+        del choices["slice"]
+    data["map_url"] = "https://example.com"
+    path.write_text(json.dumps(data))
+
+    loaded = Draft.load(CHANNEL, tmp_path)
+    assert loaded.available_slices == [1, 2, 3]
+    assert all(c["slice"] is None for c in loaded.player_choices.values())
